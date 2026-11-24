@@ -18,15 +18,34 @@ disk, never the OS disk (#101; why below). Each app directory holds:
 traffic passes through, so it exists before any real app does (E03.3, `#39`). Real apps land in
 E03.5/E03.6.
 
-## Why this is manual today
+## How apps deploy: merge to `main`
 
-Everything else in this repo deploys through GitHub Actions. `apps/**` does not yet — CI deploy
-(`rsync` + `docker compose up -d`, path-filtered on `apps/**`) is E03.4 (`#40`), a separate PR.
-Until then, this file is the deploy mechanism: read it top to bottom the first time, then treat
-Step 3 onward as the repeatable loop for every change.
+**A merge to `main` that touches `apps/**` deploys it, with no manual step** (`deploy-apps.yml`,
+#40 PR C). This is the repo's one deliberate exception to dispatch-gated applies. A deploy can only
+replace containers, and a revert undoes it. The run goes check → publish → deploy:
 
-**`apps/**` is checked, not deployed, by CI.** `apps-check.yml` (#40, PR A) runs on every PR and
-push to `main` that touches `apps/**`. For every app it checks that the compose file parses, builds
+1. **Check:** `apps-check.yml`, the same checks a PR gets.
+2. **Publish:** `apps-image.yml` publishes any image tag that is not published yet.
+3. **Deploy:** `scripts/lifecycle/apps-deploy.sh` runs on the edge node through Azure Run Command,
+   so there is no SSH, no deploy key and no NSG rule. It:
+   - refuses unless `/data` is the mounted, guarded pet disk;
+   - creates `/data/apps` and the `web` network if they are missing;
+   - writes each app's env file from its `.env.example` and the workflow's `APPENV_*` values;
+   - writes `/data/.restic-password` from the `RESTIC_PASSWORD` secret, **only if the file is
+     absent**;
+   - reconciles **every** app, Caddy last. An app whose files changed is force-recreated.
+4. **Verify:** `node-health.sh`, then the edge HTTPS and SAN check. A deploy that breaks the edge
+   turns the run red.
+
+A parked lab has no node. The run says so and succeeds, and the change reaches the node on the next
+resume (PR D). Apps on the node that git no longer has are reported and left running; retiring one
+is a decision about its data, so it is done by hand.
+
+**The rest of this file is the break-glass path.** Use it when CI cannot reach the node, or to
+debug by hand. CI deploys exactly what Steps 0–3 describe, so the two never disagree.
+
+**`apps/**` is also checked on every PR.** `apps-check.yml` (#40, PR A) runs on every PR that
+touches `apps/**`, and `deploy-apps.yml` runs it again before every deploy. For every app it checks that the compose file parses, builds
 the image if the app has a Dockerfile, and enforces the house rules below. For the edge it checks
 that Caddy accepts the Caddyfile and that every app has a route. It also checks R6: Caddy's adapted
 config must name the zone wildcard as its only site and only certificate subject, with no on-demand

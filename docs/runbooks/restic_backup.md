@@ -18,7 +18,7 @@ wrongly formatted, where RPO is the last nightly snapshot.
 | Repository | `azure:restic:/` in storage account `homelabpersistbackupsa`, container `restic` |
 | Account | RG `homelab-persist-rg`, `southindia` — co-regional with the disk and the VM |
 | Credential | **none on the VM.** The VM's one UAMI, `homelab-edge-dns-identity`, holding `Storage Blob Data Contributor` on that container only (its other grant is Caddy's, on the DNS zone) |
-| Repository password | `/data/.restic-password`, root-owned `0600`. Copies: password manager, and the `secret-files` container of `listeninfratfstatesa` |
+| Repository password | `/data/.restic-password`, root-owned `0600`. Copies: password manager, the `secret-files` container of `listeninfratfstatesa`, and the `RESTIC_PASSWORD` GitHub Actions secret (#40). `deploy-apps.yml` writes the secret to a fresh disk **only if the file is absent**, and reports a mismatch rather than overwriting. Paste it in from the password manager, and never generate a new one |
 | Config | `/etc/homelab/restic.env`, rendered per node by Terraform. Identifiers only |
 | Entrypoint | `/usr/local/sbin/restic-backup [init\|nightly\|final]` |
 | Timers | `homelab-restic-backup.timer` (nightly 02:30 UTC), `homelab-restic-check.timer` (Sun 04:00 UTC) |
