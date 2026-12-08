@@ -27,26 +27,27 @@ name: Apps check
 # No Azure login and no secrets, so it also runs green on Dependabot PRs. That
 # makes it the meaningful check for the docker ecosystem bumps.
 
+# No `push` trigger since PR C (#40): on main, deploy-apps.yml calls this
+# workflow as its first job, so a change is checked before it ships, and a
+# standalone run beside it would only duplicate the work.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'apps/**'
-      - 'scripts/ci/**'
-      - '.github/workflows/apps-check.yml'
   pull_request:
     paths:
       - 'apps/**'
       - 'scripts/ci/**'
       - '.github/workflows/apps-check.yml'
+  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# PR runs share a group per branch so a new push cancels the old run. Anything
+# else gets a group of its own (run_id): a called run inherits its caller's
+# github.ref and event, and must never cancel, or be cancelled by, another run.
 concurrency:
-  group: apps-check-${{ github.ref }}
-  cancel-in-progress: true
+  group: apps-check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   discover:

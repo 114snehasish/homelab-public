@@ -1,0 +1,188 @@
+name: Deploy apps
+
+# Ships apps/ to the edge node on every merge to main that touches it (E03.4
+# PR C, #40). This is the repo's one deliberate exception to dispatch-gated
+# applies: a deploy can only replace containers, and a revert undoes it. The
+# guards that make that acceptable are all here:
+#
+#   check    apps-check.yml, called: house rules, R6, routes. Nothing ships
+#            that would fail a PR.
+#   image    apps-image.yml, called: publishes any absent image tag BEFORE
+#            the deploy pulls it. The only path that publishes on main.
+#   payload  builds the node script from the tracked apps/ tree. Also runs on
+#            pull requests, so the rendering is proven before merge.
+#   deploy   main only, never a pull_request. Run Command, not SSH: no deploy
+#            key, no NSG rule, no client secret (#101's channel, authorised by
+#            the CI identity's Contributor on homelab-rg). Then node-health.sh
+#            and the edge HTTPS/SAN check, so a deploy that breaks the edge
+#            turns this run red.
+#
+# A parked lab is not a failure: there is no node, so the run says so and
+# succeeds. The change reaches the node on the next resume (PR D).
+#
+# On the node, scripts/lifecycle/apps-deploy.sh reconciles every app (not just
+# changed ones), edge last, force-recreating any app whose files changed.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/**'
+      - 'scripts/ci/**'
+      - 'scripts/lifecycle/apps-deploy.sh'
+      - 'scripts/lifecycle/apps-payload.sh'
+      - 'scripts/lifecycle/edge-check.sh'
+      - 'scripts/lifecycle/run-on-node.sh'
+      - '.github/workflows/deploy-apps.yml'
+      - '.github/workflows/apps-check.yml'
+      - '.github/workflows/apps-image.yml'
+  pull_request:
+    paths:
+      - 'apps/**'
+      - 'scripts/ci/**'
+      - 'scripts/lifecycle/apps-deploy.sh'
+      - 'scripts/lifecycle/apps-payload.sh'
+      - 'scripts/lifecycle/edge-check.sh'
+      - 'scripts/lifecycle/run-on-node.sh'
+      - '.github/workflows/deploy-apps.yml'
+      - '.github/workflows/apps-check.yml'
+      - '.github/workflows/apps-image.yml'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Check and build the payload only: publish nothing, deploy nothing.'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# On main this shares park/resume/deploy/destroy's group, so a deploy never
+# interleaves with a lifecycle run, and never runs a Run Command while another
+# holds the node (one at a time per VM). queue: max, so a later merge queues
+# instead of cancelling a pending deploy. PR runs touch no node and get their own.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('deploy-apps-pr-{0}', github.ref) || 'homelab-terraform' }}
+  queue: max
+
+jobs:
+  check:
+    name: Check
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/apps-check.yml
+    permissions:
+      contents: read
+
+  image:
+    name: Image
+    needs: check
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/apps-image.yml
+    permissions:
+      contents: read
+      packages: write
+    with:
+      publish: ${{ inputs.dry_run != true }}
+
+  payload:
+    name: Build payload
+    runs-on: ubuntu-latest
+    env:
+      # The allowlist apps-payload.sh renders env files from. Identifiers only.
+      APPENV_AZURE_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          report="$(scripts/lifecycle/apps-payload.sh "$RUNNER_TEMP/apps-deploy-run.sh" caddy)"
+          printf '%s\n' "$report"
+          { echo "### Payload"; echo '```'; printf '%s\n' "$report"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    name: Deploy to the edge node
+    needs: [check, image, payload]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && inputs.dry_run != true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RG: homelab-rg
+      # The router, deployed last. The one place this workflow names an app.
+      EDGE_APP: caddy
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v3
+        with:
+          client-id: ${{ vars.ARM_CLIENT_ID }}
+          tenant-id: ${{ vars.ARM_TENANT_ID }}
+          subscription-id: ${{ vars.ARM_SUBSCRIPTION_ID }}
+
+      # Every app runs on the public_edge node until a second node exists
+      # (#166); that node is the one the wildcard record points at. No record,
+      # or a VM that is not running, means the lab is parked.
+      - name: Find the edge node
+        id: node
+        env:
+          ZONE: ${{ secrets.DNS_ZONE_NAME }}
+        run: |
+          set -euo pipefail
+          parked() {
+            echo "parked=true" >>"$GITHUB_OUTPUT"
+            echo "- **Lab is parked** ($1): nothing to deploy to. This commit reaches the node on the next resume." >>"$GITHUB_STEP_SUMMARY"
+            echo "::notice::Lab is parked ($1); nothing deployed."
+            exit 0
+          }
+          target="$(az network dns record-set a show -g "$RG" -z "$ZONE" -n '*' --query targetResource.id -o tsv 2>/dev/null || true)"
+          [ -n "$target" ] || parked "no wildcard record"
+          ipconf="$(az network public-ip show --ids "$target" --query ipConfiguration.id -o tsv)"
+          [ -n "$ipconf" ] || parked "the edge public IP is not attached"
+          vm_id="$(az network nic show --ids "${ipconf%/ipConfigurations/*}" --query virtualMachine.id -o tsv)"
+          [ -n "$vm_id" ] || parked "the edge NIC has no VM"
+          power="$(az vm get-instance-view --ids "$vm_id" --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code | [0]" -o tsv)"
+          [ "$power" = "PowerState/running" ] || parked "edge VM is ${power#PowerState/}"
+          echo "parked=false" >>"$GITHUB_OUTPUT"
+          echo "vm=${vm_id##*/}" >>"$GITHUB_OUTPUT"
+          echo "Edge node: ${vm_id##*/}"
+
+      - name: Build payload
+        if: steps.node.outputs.parked == 'false'
+        env:
+          APPENV_AZURE_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
+        run: scripts/lifecycle/apps-payload.sh "$RUNNER_TEMP/apps-deploy-run.sh" "$EDGE_APP"
+
+      - name: Deploy (Run Command)
+        if: steps.node.outputs.parked == 'false'
+        env:
+          VM: ${{ steps.node.outputs.vm }}
+        run: |
+          set -uo pipefail
+          out="$(scripts/lifecycle/run-on-node.sh "$VM" "$RUNNER_TEMP/apps-deploy-run.sh" 900 apps-deploy)"
+          rc=$?
+          printf '%s\n' "$out"
+          { echo "### Deploy on ${VM}"; echo '```'; printf '%s\n' "$out"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: Node health (Run Command)
+        if: steps.node.outputs.parked == 'false'
+        env:
+          VM: ${{ steps.node.outputs.vm }}
+        run: |
+          set -uo pipefail
+          out="$(scripts/lifecycle/run-on-node.sh "$VM" scripts/lifecycle/node-health.sh 1800 node-health)"
+          rc=$?
+          printf '%s\n' "$out"
+          { echo "### Node health"; echo '```'; printf '%s\n' "$out"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: Edge HTTPS + certificate
+        if: ${{ !cancelled() && steps.node.outputs.parked == 'false' }}
+        env:
+          ZONE: ${{ secrets.DNS_ZONE_NAME }}
+        run: scripts/lifecycle/edge-check.sh

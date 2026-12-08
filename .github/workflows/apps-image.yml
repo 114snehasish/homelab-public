@@ -26,28 +26,41 @@ name: Apps image
 # Permissions: `check` runs everywhere with packages: read. Only `publish` holds
 # packages: write, and it never runs on a pull_request, so PR code cannot push.
 
+# No `push` trigger since PR C (#40). On main, deploy-apps.yml calls this
+# workflow between its check and its deploy, so an image is always published
+# before anything pulls it. A standalone push run beside that call would race it
+# to push the same tag.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'apps/*/Dockerfile'
-      - 'apps/*/docker-compose.yml'
-      - 'scripts/ci/app-image-state.sh'
-      - '.github/workflows/apps-image.yml'
   pull_request:
     paths:
       - 'apps/*/Dockerfile'
       - 'apps/*/docker-compose.yml'
       - 'scripts/ci/app-image-state.sh'
       - '.github/workflows/apps-image.yml'
+  workflow_call:
+    inputs:
+      publish:
+        description: 'Push absent images. False = check only (a dry run).'
+        type: boolean
+        required: false
+        default: true
   workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Push absent images. Unchecked = check only.'
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
 
+# PR runs share a group per branch, so a new push cancels the old run. Anything
+# else gets a group of its own (run_id): a called run inherits its caller's
+# github.ref and event, and must never cancel, or be cancelled by, another run.
+# A publish on main always finishes.
 concurrency:
-  group: apps-image-${{ github.ref }}
-  # Superseded PR runs can go; a publish on main always finishes.
+  group: apps-image-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -115,7 +128,7 @@ jobs:
         run: |
           case "$STATE" in
             current) msg="already published from this Dockerfile; nothing to publish" ;;
-            absent)  msg="not published yet; the push to \`main\` publishes it" ;;
+            absent)  msg="not published yet; deploy-apps.yml publishes it on \`main\`, before it deploys" ;;
             *)       msg="**stale**: published from a different Dockerfile, bump the tag" ;;
           esac
           echo "- \`$REF\`: $msg" >>"$GITHUB_STEP_SUMMARY"
@@ -123,7 +136,8 @@ jobs:
   publish:
     name: Publish (${{ matrix.app }})
     needs: [discover, check]
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    # inputs.publish is null on events without inputs, which is not false.
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && inputs.publish != false
     runs-on: ubuntu-latest
     permissions:
       contents: read
