@@ -13,13 +13,6 @@
 #                     never starts routing to an app that is not up yet
 #   DEPLOY_SHA        the commit being deployed
 #
-# and Run Command sets one protected parameter as an environment variable:
-#
-#   RESTIC_PASSWORD   optional. Written to /data/.restic-password ONLY if that
-#                     file is absent (a fresh or restored disk). Never overwritten,
-#                     never printed: a different password does not re-key the
-#                     repository, it makes every existing snapshot unreadable.
-#
 # It is idempotent, and it deploys every app every time — a reconcile, not a
 # diff. An app whose files are unchanged gets `compose pull` + `up -d`, which
 # recreates it only if its image changed. An app whose files changed is
@@ -35,7 +28,6 @@ set -euo pipefail
 DATA="${HOMELAB_DATA:-/data}" # overridable for tests only
 APPS="${DATA}/apps"
 APP_USER="${HOMELAB_APP_USER:-azureuser}"
-PW_FILE="${DATA}/.restic-password"
 
 fatal() {
   printf 'FATAL %s\n' "$*"
@@ -71,44 +63,19 @@ ok "docker: active (waited ${waited}s)"
 
 command -v rsync >/dev/null || fatal "rsync is not installed on this node"
 
-# 3. The restic repository password (R13). Only ever written to an absent file.
-if [[ -s "$PW_FILE" ]]; then
-  if [[ -z "${RESTIC_PASSWORD:-}" ]]; then
-    warn "restic password: present, not compared (no RESTIC_PASSWORD secret in this run)"
-  elif [[ "$(cat "$PW_FILE")" == "${RESTIC_PASSWORD%$'\n'}" ]]; then
-    ok "restic password: present, matches the secret"
-  else
-    # Left alone on purpose. The file on the disk is the one that encrypted
-    # the snapshots; the secret is the copy that is wrong.
-    warn "restic password: present but DIFFERS from the RESTIC_PASSWORD secret; the file was kept. Fix the secret from the password manager, or a fresh disk will get the wrong one"
-  fi
-elif [[ -n "${RESTIC_PASSWORD:-}" ]]; then
-  (
-    umask 077
-    printf '%s\n' "${RESTIC_PASSWORD%$'\n'}" >"${PW_FILE}.tmp"
-  )
-  chown root:root "${PW_FILE}.tmp"
-  chmod 0600 "${PW_FILE}.tmp"
-  mv "${PW_FILE}.tmp" "$PW_FILE"
-  ok "restic password: written to ${PW_FILE} (absent before: fresh or restored disk)"
-else
-  fatal "restic password: ${PW_FILE} is absent and this run has no RESTIC_PASSWORD secret. Backups cannot run. Add the secret, never a new password: see docs/runbooks/restic_backup.md"
-fi
-unset RESTIC_PASSWORD
-
-# 4. Once-per-disk setup (apps/README.md Steps 0 and 1), now idempotent.
+# 3. Once-per-disk setup (apps/README.md Steps 0 and 1), now idempotent.
 install -d -o "$APP_USER" -g "$APP_USER" -m 0755 "$APPS"
 if ! docker network inspect web >/dev/null 2>&1; then
   docker network create web >/dev/null
   ok "network: created web"
 fi
 
-# 5. Unpack beside its destination, so nothing half-written is ever deployed.
+# 4. Unpack beside its destination, so nothing half-written is ever deployed.
 stage="$(mktemp -d "${APPS}/.staging.XXXXXX")"
 trap 'rm -rf "$stage"' EXIT
 base64 -d <<<"$APPS_PAYLOAD_B64" | tar -xz --no-same-owner -C "$stage"
 
-# 6. Each app, edge last.
+# 5. Each app, edge last.
 for app in $APPS_ORDER; do
   src="${stage}/apps/${app}"
   dst="${APPS}/${app}"
@@ -151,7 +118,7 @@ for app in $APPS_ORDER; do
   fi
 done
 
-# 7. Apps on the node that git no longer has are reported, never removed:
+# 6. Apps on the node that git no longer has are reported, never removed:
 #    removing one is a decision about its data, not a deploy step.
 for d in "$APPS"/*/; do
   [[ -d "$d" ]] || continue

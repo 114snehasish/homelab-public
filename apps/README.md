@@ -31,8 +31,6 @@ replace containers, and a revert undoes it. The run goes check → publish → d
    - refuses unless `/data` is the mounted, guarded pet disk;
    - creates `/data/apps` and the `web` network if they are missing;
    - writes each app's env file from its `.env.example` and the workflow's `APPENV_*` values;
-   - writes `/data/.restic-password` from the `RESTIC_PASSWORD` secret, **only if the file is
-     absent**;
    - reconciles **every** app, Caddy last. An app whose files changed is force-recreated.
 4. **Verify:** `node-health.sh`, then the edge HTTPS and SAN check. A deploy that breaks the edge
    turns the run red.

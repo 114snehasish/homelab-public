@@ -18,14 +18,6 @@
 #
 # The script is shipped base64-encoded and piped into bash, so it runs under
 # bash whatever interpreter the Run Command handler uses for the wrapper line.
-#
-# Secrets (#40, PR C): set PROTECTED_PARAMS to a space-separated list of
-# variable NAMES, e.g. PROTECTED_PARAMS=RESTIC_PASSWORD. Each one that is set
-# and non-empty in this environment is passed as a Run Command protected
-# parameter, which reaches the remote script as an environment variable of the
-# same name. Never put a secret in the script body instead: ARM stores the
-# script on the run-command resource, readable by anything that can read the
-# VM, until the delete below. Protected parameters are not returned by a read.
 
 set -euo pipefail
 
@@ -62,28 +54,13 @@ done
 name="lc-${label}-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-0}"
 payload="$(base64 -w0 <"$script")"
 
-protected=()
-for p in ${PROTECTED_PARAMS:-}; do
-  [[ "$p" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || {
-    say "PROTECTED_PARAMS entry is not a variable name: ${p}"
-    exit 1
-  }
-  if [[ -n "${!p:-}" ]]; then
-    protected+=("${p}=${!p}")
-  fi
-done
-extra=()
-((${#protected[@]} > 0)) && extra=(--protected-parameters "${protected[@]}")
-
-say "running ${script} (timeout ${timeout_s}s, ${#protected[@]} protected parameter(s))"
+say "running ${script} (timeout ${timeout_s}s)"
 # A non-zero remote exit can surface as a failed create. Either way the instance
 # view below is the source of truth, so the create's own status is not trusted.
 az vm run-command create -g "$rg" --vm-name "$vm" --name "$name" \
   --script "echo ${payload} | base64 -d | bash" \
   --timeout-in-seconds "$timeout_s" --async-execution false \
-  ${extra[@]+"${extra[@]}"} \
   -o none 2>/dev/null || true
-unset protected extra
 
 view="$(az vm run-command show -g "$rg" --vm-name "$vm" --name "$name" --instance-view -o json 2>/dev/null || echo '{}')"
 

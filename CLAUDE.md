@@ -102,8 +102,6 @@ Everything above is for **local runs**. A Claude Code cloud session in the perso
 
   `scripts/lifecycle/apps-payload.sh` builds the node script on the runner. It ships tracked files only, renders each app's env file from its `.env.example` (key `K` is filled only from `APPENV_K`, an explicit allowlist), and puts Caddy last. The payload is part of the Run Command script, which ARM stores until `run-on-node.sh` deletes it, so it holds identifiers only.
 
-  `RESTIC_PASSWORD` travels as a Run Command **protected parameter** (`PROTECTED_PARAMS` in `run-on-node.sh`), never in the script body. `apps-deploy.sh` writes it to `/data/.restic-password` only if the file is absent. A secret that differs from the file is reported, never applied, because the file on disk is the one that encrypted the snapshots. A fresh disk with no secret fails the deploy.
-
   On the node, `apps-deploy.sh` refuses unless `/data` is mounted and `homelab-persist.target` is active, then reconciles **every** app, not just changed ones. rsync runs by checksum without times, so an unchanged app is not recreated. An app whose files changed is **force-recreated**: rsync replaces files by rename, Caddy's single-file Caddyfile bind mount would keep the old inode, and Compose would see no change. Apps on the node that git no longer has are reported, never removed. The deployed commit is in `/data/apps/.deployed-sha`. Afterwards the deploy runs `node-health.sh` and `scripts/lifecycle/edge-check.sh`, the HTTPS and SAN check extracted from `_resume.yml`, which PR D will point at it.
 
   actionlint flags `queue: max` as an unknown key, here and in `park.yml`. That is actionlint lagging GitHub, not a bug.

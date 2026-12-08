@@ -21,8 +21,7 @@ name: Deploy apps
 # succeeds. The change reaches the node on the next resume (PR D).
 #
 # On the node, scripts/lifecycle/apps-deploy.sh reconciles every app (not just
-# changed ones), edge last, force-recreating any app whose files changed, and
-# writes /data/.restic-password from the RESTIC_PASSWORD secret only if absent.
+# changed ones), edge last, force-recreating any app whose files changed.
 
 on:
   push:
@@ -158,26 +157,16 @@ jobs:
           APPENV_AZURE_SUBSCRIPTION_ID: ${{ vars.ARM_SUBSCRIPTION_ID }}
         run: scripts/lifecycle/apps-payload.sh "$RUNNER_TEMP/apps-deploy-run.sh" "$EDGE_APP"
 
-      # The password travels only as a protected parameter, never in the script
-      # body (run-on-node.sh). The node writes it only if the file is absent.
       - name: Deploy (Run Command)
         if: steps.node.outputs.parked == 'false'
         env:
           VM: ${{ steps.node.outputs.vm }}
-          RESTIC_PASSWORD: ${{ secrets.RESTIC_PASSWORD }}
-          PROTECTED_PARAMS: RESTIC_PASSWORD
         run: |
           set -uo pipefail
-          if [ -z "$RESTIC_PASSWORD" ]; then
-            echo "::warning::No RESTIC_PASSWORD secret: a fresh or restored disk cannot get its repository password from this workflow. Add it from the password manager (docs/runbooks/restic_backup.md)."
-          fi
           out="$(scripts/lifecycle/run-on-node.sh "$VM" "$RUNNER_TEMP/apps-deploy-run.sh" 900 apps-deploy)"
           rc=$?
           printf '%s\n' "$out"
           { echo "### Deploy on ${VM}"; echo '```'; printf '%s\n' "$out"; echo '```'; } >>"$GITHUB_STEP_SUMMARY"
-          if printf '%s\n' "$out" | grep -q '^WARN  restic password: present but DIFFERS'; then
-            echo "::warning::The RESTIC_PASSWORD secret differs from the password on the disk. The disk's file was kept. Fix the secret."
-          fi
           exit "$rc"
 
       - name: Node health (Run Command)

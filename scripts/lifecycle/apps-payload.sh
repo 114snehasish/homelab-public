@@ -15,8 +15,8 @@
 # stray local file can never ship, plus each app's env file rendered from its
 # committed template. Rendering is an explicit allowlist: a template line `K=`
 # is filled from the runner variable APPENV_K and from nothing else, so a
-# template cannot pull an unrelated runner variable (a token, the restic
-# password) into a file on the node. A key that is still empty after rendering
+# template cannot pull an unrelated runner variable (a token, a secret) into a
+# file on the node. A key that is still empty after rendering
 # fails the build. Values are identifiers, never secrets (apps/README.md): the
 # payload is part of the Run Command script, which ARM stores until
 # run-on-node.sh deletes it.
